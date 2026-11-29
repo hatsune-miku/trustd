@@ -59,6 +59,17 @@ You can also download the full package for your platform from [Releases](https:/
 2. Run the maintenance wizard on each device, enter the backend address, and select the AI clients to connect (Codex, Claude Code, Claude Desktop, Cursor, and others). After installation, approve the device with one passkey tap on the backend page. Devices of the same device owner trust each other automatically and share one credential vault, and the user and system processes are already paired.
 3. Open the [management page](http://localhost:32120/) and sign in with the same passkey. Headless servers can join with `trustd join <backend address>`; if the backend is unreachable, use `trustd login-url` to sign in as a fallback.
 
+After installation, `trustd` works as a command in any newly opened terminal:
+
+| Command | What it does |
+| --- | --- |
+| `trustd` | Opens the maintenance wizard: install, repair, or uninstall |
+| `trustd status` | Shows the joined backend, the connection, and the other devices |
+| `sudo trustd restart` | Restarts the system and user services; add `--user` to restart only your own service, without sudo |
+| `trustd update` | Checks for and installs updates |
+
+On Windows, run `trustd restart` in an administrator terminal instead of using sudo.
+
 ## Remote execution
 
 The devices that join your backend form your device network. Once an AI is authorized on any one of them, it can work on the others:
@@ -74,19 +85,19 @@ Every device connects out to your backend, so no ports need to be opened and the
 
 ### Windows
 
+In an administrator terminal:
+
 ```powershell
-& "$env:ProgramFiles\trustd\trustd.exe" uninstall
+trustd uninstall
 ```
 
 ### macOS / Linux
 
 ```sh
-# macOS
-sudo /Library/trustd/trustd uninstall
-
-# Linux
-sudo /opt/trustd/trustd uninstall
+sudo trustd uninstall
 ```
+
+Older installations that have not been updated yet have no `trustd` command; use the full path instead: `& "$env:ProgramFiles\trustd\trustd.exe"` on Windows, `/Library/trustd/trustd` on macOS, `/opt/trustd/trustd` on Linux.
 
 ## Motivation
 

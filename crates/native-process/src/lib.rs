@@ -16,3 +16,10 @@ pub use maintenance::*;
 mod console;
 #[cfg(windows)]
 pub use console::detach_owned_console;
+
+#[cfg(windows)]
+mod environment;
+#[cfg(windows)]
+pub use environment::add_to_machine_path;
+
+pub mod path_list;

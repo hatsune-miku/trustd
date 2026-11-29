@@ -186,6 +186,35 @@ fn start() -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
+pub(crate) fn restart(bind: std::net::SocketAddr) -> Result<()> {
+    use windows_service::service::{ServiceAccess, ServiceState};
+    let service =
+        open_service(ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::START)?
+            .context("the trustd system service is not installed")?;
+    if service.query_status()?.current_state != ServiceState::Stopped {
+        match service.stop() {
+            Ok(_) => {}
+            // Already stopping, or stopped in the meantime.
+            Err(windows_service::Error::Winapi(error))
+                if matches!(error.raw_os_error(), Some(1061 | 1062)) => {}
+            Err(error) => return Err(error.into()),
+        }
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while service.query_status()?.current_state != ServiceState::Stopped {
+            ensure!(
+                Instant::now() < deadline,
+                "service did not stop within 30 seconds"
+            );
+            thread::sleep(Duration::from_millis(200));
+        }
+    }
+    // The process can report Stopped before its listener has closed.
+    crate::installation::wait_listener_closed(bind, Duration::from_secs(30))?;
+    service.start::<&str>(&[])?;
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 const UNIT: &str = "/etc/systemd/system/localshelld.service";
 
@@ -297,6 +326,13 @@ fn start() -> Result<()> {
     Ok(())
 }
 
+/// systemd has stopped the old process by the time this returns.
+#[cfg(target_os = "linux")]
+pub(crate) fn restart(_bind: std::net::SocketAddr) -> Result<()> {
+    systemctl(&["restart", "localshelld.service"])?;
+    Ok(())
+}
+
 #[cfg(target_os = "macos")]
 const PLIST: &str = "/Library/LaunchDaemons/dev.localshelld.plist";
 #[cfg(target_os = "macos")]
@@ -369,6 +405,14 @@ fn start() -> Result<()> {
         checked(Command::new("/bin/launchctl").args(["bootstrap", "system", PLIST]))?;
     }
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn restart(_bind: std::net::SocketAddr) -> Result<()> {
+    if launch_state()?.is_none() {
+        return start();
+    }
+    crate::launchd::restart(LABEL)
 }
 
 #[cfg(test)]

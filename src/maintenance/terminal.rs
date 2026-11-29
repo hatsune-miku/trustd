@@ -268,6 +268,10 @@ pub(crate) fn run(mode: Option<bool>) -> Result<()> {
         "系统和用户服务已启动并已自动配对。\n管理页：http://localhost:{}/",
         user.bind.port()
     ))?;
+    if super::command_on_path(&state.paths) {
+        terminal
+            .say("新开的终端里可以直接运行 trustd，例如 trustd status、sudo trustd restart。")?;
+    }
     // This optional, read-only step runs after successful service installation.
     // EOF here must not report that the already completed installation failed.
     if let Err(error) = ssh::guide(

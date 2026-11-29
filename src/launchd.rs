@@ -1,8 +1,14 @@
 #[cfg(target_os = "macos")]
-use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::Path,
+    process::Command,
+    time::{Duration, Instant},
+};
 
 #[cfg(target_os = "macos")]
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 
 const LABEL: &str = "dev.localshelld";
 #[cfg(target_os = "macos")]
@@ -94,9 +100,57 @@ pub fn uninstall() -> Result<bool> {
     Ok(true)
 }
 
+/// Restart a loaded job. `kickstart -k` can return before launchd has
+/// replaced the old process, so wait for a new process ID; a health check
+/// made earlier could still reach the old daemon.
+#[cfg(target_os = "macos")]
+pub fn restart(target: &str) -> Result<()> {
+    let before = pid(target)?;
+    super::checked(Command::new("/bin/launchctl").args(["kickstart", "-k", target]))?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let now = pid(target)?;
+        if now.is_some() && now != before {
+            return Ok(());
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "launchd did not restart {target}"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn pid(target: &str) -> Result<Option<u32>> {
+    let output = Command::new("/bin/launchctl")
+        .args(["print", target])
+        .output()?;
+    if !output.status.success() {
+        return Ok(None);
+    }
+    Ok(parse_pid(&String::from_utf8_lossy(&output.stdout)))
+}
+
+fn parse_pid(state: &str) -> Option<u32> {
+    state
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("pid = ")?.parse().ok())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_running_process_id_from_launchctl_print() {
+        let state = "system/dev.localshelld = {\n\tactive count = 1\n\tstate = running\n\tpid = 4242\n\tlast exit code = 0\n}\n";
+        assert_eq!(parse_pid(state), Some(4242));
+        assert_eq!(
+            parse_pid("system/dev.localshelld = {\n\tstate = not running\n}\n"),
+            None
+        );
+    }
 
     #[test]
     fn launchd_arguments_are_separate_and_xml_escaped() {

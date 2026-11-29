@@ -2,6 +2,7 @@
 //! plan with a closed set of operations, not commands or installation paths.
 mod agents;
 mod apply;
+mod command;
 mod platform;
 #[cfg(windows)]
 pub(crate) mod powershell;
@@ -86,6 +87,8 @@ struct Job {
     agents: Vec<agents::Outcome>,
     /// Approval link and code while waiting for the owner to approve the join.
     join: Option<Value>,
+    /// Whether new terminals can run `trustd` after this installation.
+    command: bool,
 }
 
 struct Inner {
@@ -346,6 +349,9 @@ fn start_job(
             error: result.as_ref().err().map(|error| format!("{error:#}")),
             agents: result.as_ref().ok().cloned().unwrap_or_default(),
             join: None,
+            command: result.is_ok()
+                && operation == Operation::Install
+                && command_on_path(&state.paths),
             completed: result.ok().map(|_| {
                 if operation == Operation::Install {
                     "install"
@@ -609,6 +615,14 @@ fn user_maintenance_lock(config: &Path) -> Result<std::fs::File> {
     platform::private(&path, false)?;
     fs2::FileExt::try_lock_exclusive(&file).context("另一个安装或卸载任务正在运行。")?;
     Ok(file)
+}
+
+/// Read from the installation receipt the privileged helper wrote.
+fn command_on_path(paths: &MachinePaths) -> bool {
+    std::fs::read(paths.program.join("installation.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .is_some_and(|receipt| receipt["command_on_path"] == true)
 }
 
 fn set_stage(state: &Inner, stage: &str) {

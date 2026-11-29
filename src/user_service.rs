@@ -85,6 +85,26 @@ pub fn uninstall() -> Result<()> {
     Ok(())
 }
 
+/// Restart this account's daemon through its autostart registration.
+pub fn restart() -> Result<()> {
+    #[cfg(windows)]
+    require_interactive_owner()?;
+    #[cfg(unix)]
+    super::require_user()?;
+    let config = localshelld::config::user_config_path()?;
+    let loaded = localshelld::config::Config::load(&config)
+        .context("this account has no trustd user daemon configuration")?;
+    restart_native(
+        &super::bundle::sibling(role(&loaded))?,
+        &config,
+        loaded.bind,
+    )?;
+    super::installation::wait_healthy(loaded.bind, "user", std::time::Duration::from_secs(30))?;
+    verify_running(&config)?;
+    println!("trustd user daemon restarted.");
+    Ok(())
+}
+
 /// A responding port alone is insufficient: a foreground process might already
 /// own it while the newly installed autostart daemon failed to start.
 pub fn verify_running(config: &Path) -> Result<()> {
@@ -183,6 +203,20 @@ fn install_native(executable: &Path, config: &Path) -> Result<()> {
     ]))
 }
 
+/// systemd has stopped the old process by the time this returns.
+#[cfg(target_os = "linux")]
+fn restart_native(_: &Path, _: &Path, _: std::net::SocketAddr) -> Result<()> {
+    ensure!(
+        unit_path()?.exists(),
+        "this account's trustd user daemon is not installed"
+    );
+    super::checked(Command::new("systemctl").args([
+        "--user",
+        "restart",
+        "localshelld-user.service",
+    ]))
+}
+
 #[cfg(target_os = "linux")]
 fn uninstall_native() -> Result<()> {
     let path = unit_path()?;
@@ -276,6 +310,33 @@ fn install_native(executable: &Path, config: &Path) -> Result<()> {
             .args(["bootstrap", &domain])
             .arg(path),
     )
+}
+
+#[cfg(target_os = "macos")]
+fn restart_native(_: &Path, config: &Path, _: std::net::SocketAddr) -> Result<()> {
+    let path = agent_path()?;
+    ensure!(
+        path.exists(),
+        "this account's trustd user daemon is not installed"
+    );
+    let headless =
+        role(&localshelld::config::Config::load(config)?) == super::bundle::USER_HEADLESS;
+    let domain = domain(headless)?;
+    let label = format!("{domain}/dev.localshelld.user");
+    if Command::new("/bin/launchctl")
+        .args(["print", &label])
+        .output()?
+        .status
+        .success()
+    {
+        super::launchd::restart(&label)
+    } else {
+        super::checked(
+            Command::new("/bin/launchctl")
+                .args(["bootstrap", &domain])
+                .arg(path),
+        )
+    }
 }
 
 #[cfg(unix)]
@@ -389,6 +450,26 @@ fn install_native(executable: &Path, config: &Path) -> Result<()> {
                 .arg(path),
         )?;
     }
+    super::checked(super::windows_command("schtasks.exe")?.args(["/Run", "/TN", &task]))
+}
+
+#[cfg(windows)]
+fn restart_native(executable: &Path, config: &Path, bind: std::net::SocketAddr) -> Result<()> {
+    let sid = sid()?;
+    let task = format!("localshelld-user-{sid}");
+    let state = existing_task(
+        &task,
+        &scheduled_task(executable, &config.canonicalize()?, &sid),
+    )?;
+    ensure!(
+        state != "missing",
+        "this account's trustd user daemon is not installed"
+    );
+    if state == "running" {
+        super::checked(super::windows_command("schtasks.exe")?.args(["/End", "/TN", &task]))?;
+    }
+    // Ending the task does not wait for its listener to close.
+    super::installation::wait_listener_closed(bind, std::time::Duration::from_secs(30))?;
     super::checked(super::windows_command("schtasks.exe")?.args(["/Run", "/TN", &task]))
 }
 

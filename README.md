@@ -59,6 +59,17 @@ curl -fsSL https://github.com/hatsune-miku/trustd/releases/latest/download/insta
 2. 在每台设备上运行维护向导，填写后端地址，勾选需要接入的 AI 客户端（Codex、Claude Code、Claude Desktop、Cursor 等）；安装后在后端页面按一次通行密钥批准即可。同一机主的设备自动互相信任、共享同一份凭据库，用户进程与系统进程也已自动配对。
 3. 打开 [管理页](http://localhost:32120/)，用同一把通行密钥登录。无头服务器可用 `trustd join <后端地址>` 加入，后端无法访问时用 `trustd login-url` 应急登录。
 
+安装后，新开的终端里可以直接运行 `trustd`：
+
+| 命令 | 作用 |
+| --- | --- |
+| `trustd` | 打开维护向导：安装、修复或卸载 |
+| `trustd status` | 查看所加入的后端、连接状态和其他设备 |
+| `sudo trustd restart` | 重启系统服务和用户服务；加 `--user` 只重启当前用户的服务，不需要 sudo |
+| `trustd update` | 检查并安装更新 |
+
+Windows 不用 sudo，在管理员终端中运行 `trustd restart`。
+
 ## 远端执行
 
 加入同一后端的设备组成你的设备网络。AI 在其中任意一台设备上获得授权后，就能操作网络里的其他设备：
@@ -74,19 +85,19 @@ curl -fsSL https://github.com/hatsune-miku/trustd/releases/latest/download/insta
 
 ### Windows
 
+在管理员终端中运行：
+
 ```powershell
-& "$env:ProgramFiles\trustd\trustd.exe" uninstall
+trustd uninstall
 ```
 
 ### macOS / Linux
 
 ```sh
-# macOS
-sudo /Library/trustd/trustd uninstall
-
-# Linux
-sudo /opt/trustd/trustd uninstall
+sudo trustd uninstall
 ```
+
+尚未更新的旧安装没有 `trustd` 命令，请使用完整路径：Windows 为 `& "$env:ProgramFiles\trustd\trustd.exe"`，macOS 为 `/Library/trustd/trustd`，Linux 为 `/opt/trustd/trustd`。
 
 ## 动机
 

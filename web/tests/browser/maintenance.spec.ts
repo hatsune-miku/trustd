@@ -39,6 +39,7 @@ async function setup(
       completed: null as string | null,
       agents: [] as { name: string; path: string; backup: string | null; error: string | null }[],
       join: null as { uri: string; code: string } | null,
+      command: false,
     },
   }
   // Status polls that still report a pending join before the owner approves.
@@ -58,6 +59,7 @@ async function setup(
         completed: powerShellFails ? null : 'powershell',
         agents: [],
         join: null,
+        command: false,
       }
     }
     if (path.endsWith('/install')) {
@@ -70,6 +72,7 @@ async function setup(
         error: null,
         completed: 'install',
         join: null,
+        command: true,
         agents: info.agents
           .filter((agent) => body.agents.includes(agent.id))
           .map((agent) => ({
@@ -116,6 +119,7 @@ test('PowerShell installation asks consent, returns to checks and guides MSIX re
   await page.getByLabel('后端地址').fill('https://backend.example')
   await page.getByRole('button', { name: '开始安装' }).click()
   await expect(page.getByRole('heading', { name: '安装完成' })).toBeVisible({ timeout: 15000 })
+  await expect(page.getByText('新开的终端里可以直接运行 trustd')).toBeVisible()
   expect(installs).toEqual([
     { consent: true },
     { backend: 'https://backend.example', device_name: 'fixture-pc', agents: [], replace_agents: false },

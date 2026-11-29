@@ -230,6 +230,12 @@ fn apply_plan(plan: &Plan, paths: &MachinePaths) -> Result<()> {
         .context("system service is ready, but user autostart failed; rerun repair")?;
     }
     super::programs::remove_legacy(paths)?;
+    // A convenience: another program's `trustd` or a read-only system
+    // directory must not fail an installation whose services already run.
+    let command_on_path = super::command::install(paths).unwrap_or_else(|error| {
+        eprintln!("trustd was not added to PATH: {error:#}");
+        false
+    });
     // Public receipt contains only paths and successful checks, never secret
     // values or password verifiers. The UI can inspect it without elevation.
     let receipt = paths.program.join("installation.json");
@@ -242,6 +248,7 @@ fn apply_plan(plan: &Plan, paths: &MachinePaths) -> Result<()> {
             "program_directory": paths.program,
             "previous_state_verified": backup.join("config.toml").is_file(),
             "legacy_files_restricted": source.is_some(),
+            "command_on_path": command_on_path,
         }))?,
     )?;
     protect(&receipt, false, true)?;

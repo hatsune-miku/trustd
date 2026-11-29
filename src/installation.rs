@@ -8,7 +8,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use localshelld::config::{Config, user_config_path};
+use localshelld::config::{Config, default_config_path, user_config_path};
 
 pub fn install(system_path: PathBuf, user_path: Option<PathBuf>, system_only: bool) -> Result<()> {
     ensure!(
@@ -72,6 +72,25 @@ pub fn uninstall(system_only: bool) -> Result<()> {
         "Both daemon registrations were removed (or already absent). Configuration, seal.key, pairing and passkeys were preserved."
     );
     Ok(())
+}
+
+/// Restart through the service managers; registrations and configuration stay.
+pub fn restart(system_only: bool) -> Result<()> {
+    ensure!(
+        super::is_elevated()?,
+        "restarting the system daemon requires Administrator/root (sudo trustd restart, or an elevated terminal on Windows); use --user to restart only this account's daemon"
+    );
+    // Resolve the login user before changing either daemon.
+    let owner = (!system_only).then(LoginOwner::detect).transpose()?;
+    // Updates inspect the registration strictly before replacing it; a
+    // restart only needs the installed configuration's address.
+    let config = Config::load(&default_config_path()?)
+        .context("the trustd system service is not installed")?;
+    super::update::service::restart(config.bind)?;
+    wait_healthy(config.bind, "privileged", Duration::from_secs(30))?;
+    println!("trustd system daemon restarted.");
+    // The user daemon comes back against the already restarted system daemon.
+    owner.map_or(Ok(()), |owner| owner.restart())
 }
 
 fn uninstall_both(
@@ -171,7 +190,7 @@ pub(crate) fn wait_listener_closed(address: SocketAddr, timeout: Duration) -> Re
         }
         ensure!(
             Instant::now() < deadline,
-            "previous user daemon listener at {address} is still open; close any manually started daemon before repairing the installation"
+            "the previous daemon listener at {address} is still open; close any manually started daemon and retry"
         );
         thread::sleep(Duration::from_millis(100));
     }
@@ -314,6 +333,22 @@ impl LoginOwner {
                 output.status
             );
             Ok(serde_json::from_slice(&output.stdout)?)
+        }
+    }
+
+    fn restart(&self) -> Result<()> {
+        #[cfg(windows)]
+        {
+            super::user_service::restart()
+        }
+        #[cfg(unix)]
+        {
+            let status = owner_command(self.uid, &std::env::current_exe()?)
+                .args(["restart", "--user"])
+                .status()
+                .context("failed to run the user restart step")?;
+            ensure!(status.success(), "user daemon restart failed ({status})");
+            Ok(())
         }
     }
 

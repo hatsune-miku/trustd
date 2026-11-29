@@ -158,6 +158,15 @@ enum CommandKind {
         #[arg(long, conflicts_with = "user")]
         system_only: bool,
     },
+    /// Restart both daemons through their service registrations.
+    Restart {
+        /// Restart only this account's user daemon (no elevation needed).
+        #[arg(long)]
+        user: bool,
+        /// Restart only the system service.
+        #[arg(long, conflicts_with = "user")]
+        system_only: bool,
+    },
     /// Check for or install an update from the official GitHub Releases.
     Update(update::Options),
 }
@@ -382,6 +391,21 @@ async fn run_command(command: CommandKind) -> Result<()> {
                     user_service::uninstall()
                 } else {
                     installation::uninstall(system_only)
+                }
+            })
+            .await?
+        }
+        CommandKind::Restart { user, system_only } => {
+            if std::env::var_os("LOCALSHELLD_SESSION").is_some() {
+                bail!(
+                    "restart from an independent terminal: a restart ends every trustd session, including this one, before the daemons are back"
+                );
+            }
+            tokio::task::spawn_blocking(move || {
+                if user {
+                    user_service::restart()
+                } else {
+                    installation::restart(system_only)
                 }
             })
             .await?
@@ -798,6 +822,23 @@ mod tests {
             }
         ));
         assert!(Cli::try_parse_from(["trustd", "uninstall", "--user", "--system-only"]).is_err());
+    }
+
+    #[test]
+    fn restart_defaults_to_both_daemons_and_rejects_conflicting_scopes() {
+        for (arguments, expected) in [
+            (vec!["trustd", "restart"], (false, false)),
+            (vec!["trustd", "restart", "--user"], (true, false)),
+            (vec!["trustd", "restart", "--system-only"], (false, true)),
+        ] {
+            let CommandKind::Restart { user, system_only } =
+                Cli::try_parse_from(arguments).unwrap().command
+            else {
+                panic!("expected restart");
+            };
+            assert_eq!((user, system_only), expected);
+        }
+        assert!(Cli::try_parse_from(["trustd", "restart", "--user", "--system-only"]).is_err());
     }
 
     #[test]

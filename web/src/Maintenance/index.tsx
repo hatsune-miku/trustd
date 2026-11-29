@@ -18,6 +18,7 @@ type Job = {
   completed: 'install' | 'uninstall' | 'powershell' | null
   agents: AgentResult[]
   join: { uri: string; code: string } | null
+  command: boolean
 }
 type Info = {
   version: string
@@ -472,6 +473,13 @@ export function Maintenance({ token }: { token: string }) {
                           : '应用菜单'}
                       中已添加维护入口。
                     </p>
+                    {info.job.command && (
+                      <p className="maintenance-note">
+                        新开的终端里可以直接运行 trustd，例如 trustd status；
+                        {info.platform === 'windows' ? '在管理员终端中运行 trustd restart' : 'sudo trustd restart'}
+                        重启两个服务。
+                      </p>
+                    )}
                   </>
                 )}
                 <footer className="maintenance-actions">

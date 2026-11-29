@@ -65,13 +65,23 @@ Windows 和 macOS 的授权弹窗均为原生界面；维护向导和管理页�
 
 已安装的设备也可以用 `trustd join https://trustd.example.com` 加入后端（可加 `--name`），命令打印批准链接和验证码，可在手机等任意设备上批准。后端无法访问时，用 `trustd login-url` 获取一次性的本机管理登录链接。`trustd status` 在终端显示所加入的后端、连接状态、其他设备和单向规则，适合无头机器。
 
+`trustd restart` 通过服务管理器先重启系统服务、再重启当前用户的服务，并等待两者恢复健康，配置和注册保持不变。它需要管理员权限：macOS/Linux 用 `sudo trustd restart`，Windows 在管理员终端运行。`--user` 只重启当前用户的服务，不需要提权；`--system-only` 只重启系统服务。重启会结束所有执行会话，因此和 `trustd update` 一样，只能在独立终端运行，在 daemon 创建的执行会话内会直接拒绝。
+
 | 平台    | 程序目录               | 系统配置                                                      |
 | ------- | ---------------------- | ------------------------------------------------------------- |
 | Windows | `Program Files/trustd` | `ProgramData/localshelld/system/config.toml`                  |
 | macOS   | `/Library/trustd`      | `/Library/Application Support/localshelld/system/config.toml` |
 | Linux   | `/opt/trustd`          | `/etc/localshelld/system/config.toml`                         |
 
-五个程序直接安装到上述固定目录，文件名保持不变。SHA-256 覆盖整套程序的文件名与内容；提权前暂存、提权后替换均重新校验。程序目录可读、可执行，但普通用户不可写；系统配置仅供系统管理员访问。用户数据位于 `localshelld-user` 平台目录，安装不修改 PATH。
+五个程序直接安装到上述固定目录，文件名保持不变。SHA-256 覆盖整套程序的文件名与内容；提权前暂存、提权后替换均重新校验。程序目录可读、可执行，但普通用户不可写；系统配置仅供系统管理员访问。用户数据位于 `localshelld-user` 平台目录。
+
+安装后，新开的终端里可以直接运行 `trustd`：
+
+- Linux 建立符号链接 `/usr/local/bin/trustd`，指向 `/opt/trustd/trustd`。该目录在 sudo 默认的 `secure_path` 中，`sudo trustd …` 同样可用。
+- macOS 写入 `/etc/paths.d/trustd`，由 path_helper 把 `/Library/trustd` 加入登录 shell 的 PATH。这里不用符号链接：macOS 报告的程序路径是链接自身，程序会在链接所在目录里找不到其它几个程序。系统自带的 trustd 位于 `/usr/libexec`，不在 PATH 中，两者不冲突。
+- Windows 把 `Program Files/trustd` 追加到系统 PATH，原有条目及其类型（`%SystemRoot%` 之类的引用）保持不变，并通知正在运行的程序；已打开的终端需要重新打开。
+
+`/usr/local/bin/trustd` 已被其它程序占用时保留原文件。该目录不属于 root，或可被其他用户写入时也不建立链接：这个命令会经 sudo 运行，不能放在登录用户或代表其行事的 AI 可以改写的位置。这一步失败不影响安装，结果记录在 `installation.json` 的 `command_on_path` 中。卸载保留程序，也保留这个命令。
 
 macOS 的维护程序是 `/Library/trustd/trustd`，用户配置位于 `~/Library/Application Support/dev.localshelld.localshelld-user/config.toml`，维护入口是 `~/Applications/trustd.app`。系统服务由 `/Library/LaunchDaemons/dev.localshelld.plist` 注册。数据目录使用 `localshelld` 命名，与已有安装兼容。
 
