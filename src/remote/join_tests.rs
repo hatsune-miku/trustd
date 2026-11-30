@@ -173,10 +173,15 @@ async fn devices_join_with_one_owner_signature_and_reach_each_other_over_the_bac
     let pushed = transfer("file_push", push.clone()).await.unwrap();
     assert_eq!(pushed["size"], payload.len());
     assert_eq!(std::fs::read(&remote).unwrap(), payload);
+    // Both files were hashed when the copy finished, and the result says so.
+    let digest = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(&payload));
+    assert_eq!(pushed["sha256"], digest);
+    assert_eq!(pushed["verified"], true, "{pushed}");
     let back = files.path().join("back.bin");
     let pull = json!({"session_ref":session,"path":remote,"local_path":back});
     let pulled = transfer("file_pull", pull.clone()).await.unwrap();
-    assert_eq!(pulled["sha256"], pushed["sha256"]);
+    assert_eq!(pulled["sha256"], digest);
+    assert_eq!(pulled["verified"], true, "{pulled}");
     assert_eq!(std::fs::read(&back).unwrap(), payload);
     // Neither direction overwrites an existing file unless asked to.
     assert!(transfer("file_pull", pull.clone()).await.is_err());

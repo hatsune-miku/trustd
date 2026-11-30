@@ -54,7 +54,7 @@ fn operation_owned(operation: &str) -> FileOperation {
     }
 }
 
-fn checksum(path: &std::path::Path) -> Result<String> {
+pub(super) fn checksum(path: &std::path::Path) -> Result<String> {
     let mut file = std::fs::File::open(path)?;
     let mut hash = Sha256::new();
     let mut buffer = [0; 65536];

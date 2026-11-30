@@ -21,7 +21,7 @@ MCP 授权后调用 `remote_hosts` 获取已配对设备，再调用 `remote`，
 - `run`：持久 shell 执行，显式选择身份；不设置默认执行超时。结果只含 `stdout`、`exit_code`、`success`、`duration_ms`、`cwd`，`stderr` 非空、各标志为真时才出现；执行身份在授权时返回，并在每次执行前核对，结果中不再重复。
 - `job_start`：提交独立任务，指定稳定的 `idempotency_key`；相同参数重试返回原任务，不重复执行。`job_wait` 阻塞到任务结束或 `timeout_seconds`（默认 300，最多 3600）到期，取代轮询 `job_get`；`job_list` 列出任务，`job_cancel` 只终止该任务的进程树，所在会话照常可用。任务记录给出 `stdout_path`、`stderr_path` 和大小：可用 `job_output` 读取，也可在目标主机的 shell 里直接处理（例如先压缩再取回）。
 - `job_output`、`file_read`：默认返回 UTF-8 `text`，分块不会切断字符；内容不是文本或指定 `encoding: "base64"` 时返回 base64 `data`，二者不会同时返回。`tail` 读取末尾 N 字节，`next_offset` 可无损续读。文本每次最多 256 KiB，base64 最多 1 MiB。
-- `file_push`、`file_pull`：在本机和目标主机之间复制文件，参数为 `session_ref`、本机绝对路径 `local_path`、目标绝对路径 `path` 和可选的 `replace`。字节由本机 daemon 经中转直接传输，不经过调用方；两端都校验 SHA-256，未指定 `replace` 时不覆盖已有文件，上传会在发送前检查。本机文件以本机用户 daemon 的身份读写，即本机会话的当前用户。
+- `file_push`、`file_pull`：在本机和目标主机之间复制文件，参数为 `session_ref`、本机绝对路径 `local_path`、目标绝对路径 `path` 和可选的 `replace`。字节由本机 daemon 经中转直接传输，不经过调用方；未指定 `replace` 时不覆盖已有文件，上传会在发送前检查。传输结束后自动在两台设备上重新计算最终文件的 SHA-256：上传由目标主机计算目标路径上的文件，本机重新计算 `local_path`（发现上传期间本机文件被改动）；下载以开始时目标主机计算的值为准，校验收到的字节和写入后的 `local_path`。任何不一致都报错并说明原因；成功结果包含 `verified: true`、`sha256` 和一句提示，表示两端文件逐字节一致，调用方无需再自行计算或比对。本机文件以本机用户 daemon 的身份读写，即本机会话的当前用户。
 - `file_stat`、`file_write`：按绝对路径查询和分块上传文件（每块最多 1 MiB）。上传使用固定 UUID `transfer_id`、字节 offset；重复块必须相同，最终写入返回在远端计算的 SHA-256，可提供期望值校验。覆盖已有文件需要显式 `replace`。同一页面上传失败后再次点击上传可从上次确认位置继续。
 - `logs_page`：读取该设备在目标主机上的 command / audit 日志。网页也提供任务、文件和日志页面。
 

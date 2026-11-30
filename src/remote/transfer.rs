@@ -1,6 +1,9 @@
 //! Copy files between this device and a remote one without the bytes passing
 //! through the caller: this daemon reads or writes the local file and moves it
 //! over the relay with the target's own `file_read` and `file_write`.
+//!
+//! Both directions end by hashing the finished files on both devices, so a
+//! successful result already proves the copy and the caller need not check it.
 use super::{jobs::MAX_BASE64_CHUNK, string};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -20,6 +23,31 @@ fn local_path(args: &Value) -> Result<PathBuf> {
         "local_path must be absolute on this device"
     );
     Ok(path)
+}
+
+/// SHA-256 of a local file, read off the async runtime.
+async fn local_checksum(path: &std::path::Path) -> Result<String> {
+    let path = path.to_owned();
+    tokio::task::spawn_blocking(move || super::files::checksum(&path)).await?
+}
+
+/// SHA-256 the target computes over its file at `path` now.
+async fn remote_checksum(node: &Node, target: &str, session: &str, path: &str) -> Result<Value> {
+    node.call(
+        target,
+        json!({"operation":"file_stat","arguments":{"session_ref":session,"path":path,"checksum":true}}),
+    )
+    .await
+}
+
+/// Agents otherwise hash both files again themselves, at the cost of extra
+/// commands on each device, because a bare checksum does not say it was compared.
+fn verified(path: &str, local: &std::path::Path, size: u64, sha256: &str) -> Value {
+    json!({
+        "path": path, "local_path": local, "size": size, "sha256": sha256,
+        "verified": true,
+        "message": "Verified: SHA-256 of local_path on this device and of path on the target match, so the files are byte-identical. Do not check them again.",
+    })
 }
 
 /// Upload `local_path` to `path` on the target.
@@ -46,7 +74,7 @@ pub(super) async fn push(node: &Node, target: &str, args: &Value) -> Result<Valu
     let mut hash = Sha256::new();
     let mut chunk = MAX_BASE64_CHUNK;
     let mut offset = 0u64;
-    loop {
+    let sent = loop {
         let mut bytes = Vec::with_capacity(chunk);
         (&mut file)
             .take(chunk.min((size - offset) as usize) as u64)
@@ -76,9 +104,7 @@ pub(super) async fn push(node: &Node, target: &str, args: &Value) -> Result<Valu
             )
             .await
         {
-            Ok(result) if complete => {
-                return Ok(json!({"path":path,"size":size,"sha256":result["sha256"]}));
-            }
+            Ok(_) if complete => break format!("{:x}", next.finalize()),
             Ok(_) => {
                 hash = next;
                 offset = end;
@@ -91,7 +117,22 @@ pub(super) async fn push(node: &Node, target: &str, args: &Value) -> Result<Valu
                 return Err(error.context(format!("upload stopped at byte {offset} of {size}")));
             }
         }
-    }
+    };
+    // Hash the file as it now stands at its final path, whatever moved it there.
+    let stat = remote_checksum(node, target, session, path).await?;
+    let remote = stat["sha256"].as_str().unwrap_or_default();
+    ensure!(
+        remote == sent,
+        "verification failed: {path} on the target hashes to {remote:?} but this device sent {sent}; do not use it, push again with replace:true"
+    );
+    // The bytes sent were hashed as they were read; a file still being written
+    // would leave the target with neither its old nor its new content.
+    let now = local_checksum(&local).await?;
+    ensure!(
+        now == sent,
+        "verification failed: local_path changed during the upload (sent {sent}, now {now}); push again with replace:true once it stops changing"
+    );
+    Ok(verified(path, &local, size, &sent))
 }
 
 /// Download `path` from the target to `local_path`.
@@ -108,12 +149,7 @@ pub(super) async fn pull(node: &Node, target: &str, args: &Value) -> Result<Valu
         .parent()
         .filter(|parent| parent.is_dir())
         .context("local_path's directory does not exist")?;
-    let stat = node
-        .call(
-            target,
-            json!({"operation":"file_stat","arguments":{"session_ref":session,"path":path,"checksum":true}}),
-        )
-        .await?;
+    let stat = remote_checksum(node, target, session, path).await?;
     ensure!(stat["directory"] != true, "remote path is a directory");
     let size = stat["size"].as_u64().context("invalid file_stat reply")?;
     let expected = stat["sha256"]
@@ -152,5 +188,10 @@ pub(super) async fn pull(node: &Node, target: &str, args: &Value) -> Result<Valu
     } else {
         staged.persist_noclobber(&local)?;
     }
-    Ok(json!({"local_path":local,"size":size,"sha256":expected}))
+    let now = local_checksum(&local).await?;
+    ensure!(
+        now == expected,
+        "verification failed: local_path hashes to {now} after the download, not {expected}; another program may have written it, pull again with replace:true"
+    );
+    Ok(verified(path, &local, size, &expected))
 }
