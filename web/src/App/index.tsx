@@ -33,7 +33,15 @@ export function App() {
   }, [])
   useEffect(() => {
     if (!login) return
-    const timer = window.setTimeout(() => setLogin(null), Math.max(0, login.expires_at * 1000 - Date.now()))
+    // Browsers fire a timer longer than 2^31 - 1 ms (about 24.8 days) at once,
+    // so wait at most that long and check again.
+    let timer = 0
+    const expire = () => {
+      const remaining = login.expires_at * 1000 - Date.now()
+      if (remaining <= 0) setLogin(null)
+      else timer = window.setTimeout(expire, Math.min(remaining, 2 ** 31 - 1))
+    }
+    expire()
     return () => window.clearTimeout(timer)
   }, [login])
   async function logout() {
