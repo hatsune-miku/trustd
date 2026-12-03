@@ -507,14 +507,21 @@ impl AppState {
                     .await
                     .map_err(|_| ApiError::internal("device identity is unavailable"))?;
                 let (mut statement, mut started) = start_join(&url, &name, &identity).await;
-                // A revoked identity can never rejoin. A device that is not joined
-                // replaces it once and asks again; the owner still approves the
-                // new identity, and the old one stays revoked.
+                // A revoked identity can never rejoin. The device replaces it once
+                // and asks again; the owner still approves the new identity, and
+                // the old one stays revoked. A revoked device is never told, so it
+                // may still count itself joined: it leaves first. That trusts the
+                // backend no further than any join, which pins the owner anew.
                 if started
                     .as_ref()
                     .is_err_and(|error| error.status_code() == 403)
-                    && self.remote.joined_device_id().await.is_none()
                 {
+                    if self.remote.joined_device_id().await.is_some() {
+                        self.stop_remote_worker().await;
+                        self.remote.leave().await.map_err(|_| {
+                            ApiError::internal("could not leave the device owner's devices")
+                        })?;
+                    }
                     let identity = self
                         .remote
                         .reset_identity()

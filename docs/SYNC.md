@@ -134,7 +134,7 @@
 声明类型（`kind`）：
 
 - `device_approve`：`device_id`、`public_key`（设备的 Noise 静态公钥，Base64）、`name`、`issued_at`。`device_id` 必须等于公钥的 SHA-256 十六进制值。
-- `device_revoke`：`device_id`、`issued_at`。撤销是永久的，无论声明顺序如何都优先于批准；同一设备身份不能再次加入。
+- `device_revoke`：`device_id`、`issued_at`。撤销是永久的，无论声明顺序如何都优先于批准；同一设备身份不能再次加入。被撤销的设备不会收到通知，可能仍认为自己已加入。它再次加入时被拒绝（403），便先离开机主的设备、换一个新身份重新申请，机主批准的是新身份，旧身份保持撤销。这与任何一次加入一样，按机主批准的结果重新固定机主，不额外信任后端。
 - `passkey_add`：`key`（凭据 ID 与 COSE 公钥）、`issued_at`。必须由已信任的通行密钥签名，新密钥才会被设备信任。
 - `passkey_remove`：`credential_id`、`issued_at`。最后一个受信任的密钥不会被移除。
 - `rule_set`：`rules`（`[{from, to, deny}]`，`deny` 为 `execution` 或 `elevation`）、`issued_at`。完整替换设备之间的单向规则，`issued_at` 最新的一条生效。没有规则时，同一机主的设备互相完全信任。

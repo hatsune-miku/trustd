@@ -258,42 +258,76 @@ async fn a_revoked_identity_is_replaced_when_the_device_joins_again() {
     });
     let directory = tempfile::tempdir().unwrap();
     let state = daemon(directory.path());
-    let revoked = state.remote.identity().await.unwrap().id().unwrap();
+    let revoke = |device_id: String| {
+        let statement = passkey.sign(
+            &owner,
+            &owner::Statement::DeviceRevoke {
+                device_id,
+                issued_at: chrono::Utc::now().timestamp(),
+            },
+        );
+        let url = url.clone();
+        async move {
+            let response = reqwest::Client::new()
+                .post(format!("{url}/sync/v1/statements"))
+                .json(&statement)
+                .send()
+                .await
+                .unwrap();
+            assert!(response.status().is_success());
+        }
+    };
+    // Joining again asks with a new identity instead of failing, and the
+    // backend's approval page shows that identity.
+    let join = || async {
+        let started = state
+            .sync_action(Action::Start {
+                url: url.clone(),
+                name: "laptop".into(),
+            })
+            .await
+            .unwrap();
+        let inspected: Value = reqwest::Client::new()
+            .post(format!("{url}/sync/v1/device/inspect"))
+            .json(&json!({"user_code":started["user_code"]}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let identity = state.remote.identity().await.unwrap().id().unwrap();
+        assert_eq!(inspected["device_id"], identity.as_str());
+        (identity, started)
+    };
+
     // The owner revokes this identity before it ever finished joining.
-    let revoke = passkey.sign(
-        &owner,
-        &owner::Statement::DeviceRevoke {
-            device_id: revoked.clone(),
-            issued_at: chrono::Utc::now().timestamp(),
-        },
-    );
-    let response = reqwest::Client::new()
-        .post(format!("{url}/sync/v1/statements"))
-        .json(&revoke)
-        .send()
-        .await
-        .unwrap();
-    assert!(response.status().is_success());
-    // Joining again asks with a new identity instead of failing.
-    let started = state
-        .sync_action(Action::Start {
-            url: url.clone(),
-            name: "laptop".into(),
-        })
-        .await
-        .unwrap();
-    let replaced = state.remote.identity().await.unwrap().id().unwrap();
+    let revoked = state.remote.identity().await.unwrap().id().unwrap();
+    revoke(revoked.clone()).await;
+    let (replaced, started) = join().await;
     assert_ne!(replaced, revoked);
-    let inspected: Value = reqwest::Client::new()
-        .post(format!("{url}/sync/v1/device/inspect"))
-        .json(&json!({"user_code":started["user_code"]}))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(inspected["device_id"], replaced.as_str());
+
+    // A device revoked after it joined is never told, so it still counts
+    // itself joined when it joins again.
+    approve(
+        &url,
+        &passkey,
+        &owner,
+        started["user_code"].as_str().unwrap(),
+    )
+    .await;
+    assert_eq!(
+        state.sync_action(Action::Poll).await.unwrap()["connected"],
+        true
+    );
+    revoke(replaced.clone()).await;
+    assert_eq!(
+        state.remote.joined_device_id().await,
+        Some(replaced.clone())
+    );
+    let (third, _) = join().await;
+    assert_ne!(third, replaced);
+    assert_eq!(state.remote.joined_device_id().await, None);
     state.shutdown().await;
     server.abort();
 }
