@@ -142,7 +142,19 @@ test('passkey initialization, device pairing and two-client credential synchroni
   await cloud.getByRole('button', { name: '使用通行密钥登录', exact: true }).click()
   await expect(cloud.getByRole('heading', { name: '我的设备', exact: true })).toBeVisible()
   await cloud.getByRole('button', { name: '刷新设备', exact: true }).click()
-  await expect(cloud.locator('.sync-session-name', { hasText: 'Test laptop A' })).toBeVisible()
+  const section = (name: string) => cloud.locator('section', { has: cloud.getByRole('heading', { name, exact: true }) })
+  await expect(section('我的设备').locator('.sync-session-name', { hasText: 'Test laptop A' })).toBeVisible()
+  // Device logins never lapse on their own; the owner can still remove one.
+  const logins = section('设备登录')
+  await expect(logins.locator('.sync-row', { hasText: 'Test laptop A' })).toContainText('不会自行过期')
+  cloud.once('dialog', (dialog) => dialog.accept())
+  await logins
+    .locator('.sync-row', { hasText: 'Test laptop B' })
+    .getByRole('button', { name: '移除', exact: true })
+    .click()
+  await expect(cloud.getByText('登录已移除。', { exact: true })).toBeVisible()
+  await expect(logins.locator('.sync-row', { hasText: 'Test laptop B' })).toHaveCount(0)
+  await expect(logins.locator('.sync-row', { hasText: 'Test laptop A' })).toHaveCount(1)
   // Devices trust each other by default; the rule form lists both of them.
   await expect(cloud.getByRole('heading', { name: '设备之间的信任' })).toBeVisible()
   await cloud.screenshot({ path: 'test-results/sync-trusted-devices.png', fullPage: true })

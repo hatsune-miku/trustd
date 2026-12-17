@@ -25,7 +25,15 @@ use tokio::sync::{Mutex, watch};
 use webauthn_rs::prelude::*;
 
 const ACCESS_SECONDS: i64 = 300;
-const REFRESH_SECONDS: i64 = 30 * 86400;
+/// The expiry of a device login and of every token it is issued. It never
+/// lapses on its own and ends only when removed: the device leaves, or the
+/// owner revokes the device or removes the session on the backend page.
+const NEVER: i64 = i64::MAX;
+/// Rotated refresh tokens remembered per session to recognize a replay.
+const USED_REFRESH: usize = 64;
+/// How long a device that lost the reply to a refresh may present the token
+/// it replaced and still get new ones, instead of losing its login.
+const LOST_REPLY_SECONDS: i64 = 600;
 const CHALLENGE_SECONDS: i64 = 300;
 const MAX_PENDING: usize = 128;
 const MAX_SESSIONS: usize = 128;
@@ -172,6 +180,7 @@ impl App {
             .rp_name("localshelld sync")
             .build()?;
         let mut store = Store::open(directory)?;
+        upgrade_device_logins(&mut store)?;
         if store.saved.genesis.is_empty() && !store.saved.passkeys.is_empty() {
             // Initialized before owner statements existed: the owner's existing
             // passkeys become the base keys that joining devices pin.
@@ -272,7 +281,11 @@ impl App {
         refresh_expires_at: i64,
     ) -> Result<Tokens> {
         let now = Utc::now().timestamp();
-        let expires_at = (now + ACCESS_SECONDS).min(refresh_expires_at);
+        let expires_at = if refresh_expires_at == NEVER {
+            NEVER
+        } else {
+            (now + ACCESS_SECONDS).min(refresh_expires_at)
+        };
         let claims = Claims {
             sub: saved.user_id.to_string(),
             sid: sid.into(),
@@ -303,19 +316,18 @@ impl App {
     ) -> Result<Tokens> {
         let now = Utc::now().timestamp();
         let mut next = store.saved.clone();
-        next.sessions.retain(|_, session| session.expires_at > now);
+        // Browser sessions lapse. A device that joins again replaces its
+        // earlier login, which it no longer holds.
+        next.sessions.retain(|_, session| {
+            session.expires_at > now && (device.is_none() || session.device != device)
+        });
         if next.sessions.len() >= MAX_SESSIONS {
             return Err(bad("too many trusted sessions; revoke a session first"));
         }
         let sid = random();
         // Browser sessions are deliberately short-lived and cannot be renewed:
         // every trust-management action is backed by a recent passkey ceremony.
-        let expires = now
-            + if browser {
-                ACCESS_SECONDS
-            } else {
-                REFRESH_SECONDS
-            };
+        let expires = if browser { now + ACCESS_SECONDS } else { NEVER };
         let refresh_token = if browser {
             String::new()
         } else {
@@ -330,6 +342,7 @@ impl App {
                 expires_at: expires,
                 refresh_hash: digest(&refresh_token),
                 used_refresh: vec![],
+                rotated_at: 0,
                 device,
             },
         );
@@ -618,25 +631,35 @@ struct Refresh {
 async fn refresh(State(app): State<App>, Json(body): Json<Refresh>) -> Result<Json<Tokens>> {
     let (sid, _) = body.refresh_token.split_once('.').ok_or_else(denied)?;
     let hash = digest(&body.refresh_token);
+    let now = Utc::now().timestamp();
     let mut store = app.store.lock().await;
     let mut next = store.saved.clone();
     let session = next.sessions.get_mut(sid).ok_or_else(denied)?;
-    if session.browser || session.expires_at <= Utc::now().timestamp() {
+    if session.browser || session.expires_at <= now {
         return Err(denied());
     }
-    if session.used_refresh.contains(&hash) {
+    if session.refresh_hash == hash {
+        session.used_refresh.push(hash);
+        session.rotated_at = now;
+    } else if session.used_refresh.last() == Some(&hash)
+        && now - session.rotated_at <= LOST_REPLY_SECONDS
+    {
+        // The device never received the tokens the last refresh issued and
+        // still holds the one they replaced. Issue new ones; the lost refresh
+        // token counts as used, so whoever might present it later is a replay.
+        let lost = std::mem::take(&mut session.refresh_hash);
+        let previous = session.used_refresh.len() - 1;
+        session.used_refresh.insert(previous, lost);
+    } else if session.used_refresh.contains(&hash) {
+        // Someone else holds a token of this session: end it for both.
         next.sessions.remove(sid);
         store.commit(next).map_err(|_| internal())?;
         return Err(denied());
-    }
-    if session.refresh_hash != hash {
+    } else {
         return Err(denied());
     }
-    if session.used_refresh.len() >= 12_000 {
-        return Err(bad("session renewal limit reached; sign in again"));
-    }
+    forget_old_refresh(&mut session.used_refresh);
     let refresh_token = format!("{sid}.{}", random());
-    session.used_refresh.push(hash);
     session.refresh_hash = digest(&refresh_token);
     let expires = session.expires_at;
     let result = app.tokens(&next, sid, refresh_token, expires)?;
@@ -654,7 +677,7 @@ async fn sessions(State(app): State<App>, headers: HeaderMap) -> Result<Json<Val
     };
     Ok(Json(
         json!({"passkeys":store.saved.passkeys.iter().map(|key| json!({"id":key.id,"name":key.name,"trusted":is_trusted(key)})).collect::<Vec<_>>(),
-        "sessions":store.saved.sessions.iter().filter(|(_,s)| !s.browser && s.expires_at > Utc::now().timestamp()).map(|(id,s)| json!({"id":id,"name":s.name,"created_at":s.created_at,"expires_at":s.expires_at})).collect::<Vec<_>>()}),
+        "sessions":store.saved.sessions.iter().filter(|(_,s)| !s.browser && s.expires_at > Utc::now().timestamp()).map(|(id,s)| json!({"id":id,"name":s.name,"device":s.device,"created_at":s.created_at,"expires_at":(s.expires_at != NEVER).then_some(s.expires_at)})).collect::<Vec<_>>()}),
     ))
 }
 async fn revoke(
@@ -678,6 +701,36 @@ async fn revoke(
     // Wake long polls so a revoked device is rejected without waiting for timeout.
     app.revision.send_replace(store.saved.vault.revision);
     Ok(Json(json!({"revoked":true})))
+}
+
+/// Keep only the most recent rotated refresh tokens. Older releases kept up
+/// to 12,000 per session and rewrote all of them on every refresh.
+fn forget_old_refresh(used: &mut Vec<String>) {
+    let excess = used.len().saturating_sub(USED_REFRESH);
+    used.drain(..excess);
+}
+
+/// Device logins issued with a lifetime by earlier releases, including ones
+/// that already lapsed but are still stored, never lapse from now on. Their
+/// devices receive tokens without an expiry at their next refresh.
+fn upgrade_device_logins(store: &mut Store) -> anyhow::Result<()> {
+    let outdated = |session: &Session| {
+        !session.browser
+            && (session.expires_at != NEVER || session.used_refresh.len() > USED_REFRESH)
+    };
+    if !store.saved.sessions.values().any(outdated) {
+        return Ok(());
+    }
+    let mut next = store.saved.clone();
+    for session in next
+        .sessions
+        .values_mut()
+        .filter(|session| !session.browser)
+    {
+        session.expires_at = NEVER;
+        forget_old_refresh(&mut session.used_refresh);
+    }
+    store.commit(next)
 }
 
 fn b64(bytes: &[u8]) -> String {

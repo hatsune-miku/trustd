@@ -112,18 +112,21 @@
 {
   "access_token": "<JWT>",
   "refresh_token": "<OPAQUE_REFRESH_TOKEN>",
-  "expires_at": 1900000300,
-  "refresh_expires_at": 1902592000
+  "expires_at": 9223372036854775807,
+  "refresh_expires_at": 9223372036854775807
 }
 ```
+
+设备 token 的 `expires_at` 与 `refresh_expires_at` 为 `9223372036854775807`（i64 最大值），表示不会自行过期；浏览器登录为实际的到期时间。
 
 参考实现使用 HS256，固定验证签名、算法、`iss`、`aud`、`sub`、`exp` 和仍有效的服务端 `sid`。`iss` 为配置的 origin，`aud` 为 `localshelld-sync`。JWT 不包含凭据值。
 
 - 浏览器登录有效期为 5 分钟，`refresh_token` 为空。浏览器仅将 JWT 保存在页面内存；刷新页面或到期后重新验证通行密钥。信任管理操作要求这种近期验证过的浏览器会话。
-- 设备访问 JWT 有效期为 5 分钟；refresh token 最多有效 30 天，从设备授权时计，不无限滑动延期。
+- 设备登录一经签发不会自行过期，其访问 JWT 与 refresh token 都没有到期时间。服务端每次请求都核对 `sid` 对应的会话仍然存在，因此登录只在被移除时结束：设备离开后端（`POST /session/revoke`，`id` 为空）、机主撤销该设备，或机主在后端页面“设备登录”中移除该会话。同一设备再次加入时，新登录取代它之前的登录。
+- 早期版本签发的设备登录有 30 天期限。服务端启动时将仍保存着的设备登录（包括已到期但尚未清除的）升级为不过期；这些设备下次续期即取得不过期的 token，此后不再需要续期。
 - `POST /session/refresh`，body `{"refresh_token":"..."}`，无需访问 JWT；返回一对新的 token，旧 refresh token 立即失效。
-- 服务端保存 refresh token 哈希和已消费历史。重放已消费 token 会撤销整个设备会话，其访问 JWT 也随即失效。伪造一个不存在的 token 不会撤销已知会话。
-- 同一客户端必须串行续期，并立即持久化新 token。续期响应丢失或本地持久化失败时，重新授权设备，不能循环使用旧 refresh token。参考客户端将 token 加密存储。
+- 服务端保存当前 refresh token 的哈希和最近 64 个已消费 token 的哈希。设备在一次续期后 10 分钟内再次出示被替换的那个 token，视为没有收到上次的响应，服务端重新签发，未送达的那对 token 记为已消费。除此之外重放已消费 token 会撤销整个设备会话，其访问 JWT 也随即失效。伪造一个不存在的 token 不会撤销已知会话。
+- 同一客户端必须串行续期，并立即持久化新 token。参考客户端将 token 加密存储。
 
 此实现不是 OAuth/OIDC 服务；设备授权流程借鉴其交互方式，但端点和字段以本文为准。
 

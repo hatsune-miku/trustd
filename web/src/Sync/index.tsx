@@ -17,6 +17,8 @@ type Registered = Tokens & { endorse?: Prepared }
 type JoinRequest = Prepared & { name: string; device_id: string; user_code: string; approved: boolean }
 type SignRequest = Prepared & { device_name: string; device_id: string; user_code: string; approved: boolean }
 type Passkey = { id: string; name: string; trusted: boolean }
+/** A device login; `expires_at` is null because it ends only when removed. */
+type Session = { id: string; name: string; device: string | null; created_at: number; expires_at: number | null }
 type Device = { name: string; approved_at: number }
 type Rule = { from: string; to: string; deny: 'execution' | 'elevation' }
 type Roster = { devices: Record<string, Device>; rules: Rule[] }
@@ -47,6 +49,7 @@ export function Sync() {
   const [request, setRequest] = useState<JoinRequest | null>(null)
   const [signature, setSignature] = useState<SignRequest | null>(null)
   const [passkeys, setPasskeys] = useState<Passkey[]>([])
+  const [sessions, setSessions] = useState<Session[]>([])
   const [roster, setRoster] = useState<Roster | null>(null)
   const [ruleFrom, setRuleFrom] = useState('')
   const [ruleTo, setRuleTo] = useState('')
@@ -94,7 +97,9 @@ export function Sync() {
 
   async function refresh(token = login?.access_token) {
     if (!token) return
-    setPasskeys((await api<{ passkeys: Passkey[] }>('/sync/v1/sessions', undefined, token)).passkeys)
+    const listed = await api<{ passkeys: Passkey[]; sessions: Session[] }>('/sync/v1/sessions', undefined, token)
+    setPasskeys(listed.passkeys)
+    setSessions(listed.sessions)
     setRoster(await api<Roster>('/sync/v1/roster', undefined, token))
   }
 
@@ -183,6 +188,14 @@ export function Sync() {
   const devices = Object.entries(roster?.devices ?? {})
   const rules = roster?.rules ?? []
   const deviceName = (id: string) => roster?.devices[id]?.name ?? `${id.slice(0, 12)}…`
+  function removeSession(session: Session) {
+    const label = session.device ? deviceName(session.device) : session.name
+    if (!window.confirm(`移除 ${label} 的登录？该设备需要重新加入后端才能继续同步。`)) return
+    void action.run(async () => {
+      await api('/sync/v1/session/revoke', { id: session.id }, login?.access_token)
+      await refresh()
+    }, '登录已移除。')
+  }
   /** Replace the whole rule set with one owner signature. */
   function saveRules(next: Rule[], done: string) {
     signed('rule_set', { rules: next }, done)
@@ -283,6 +296,31 @@ export function Sync() {
                   <Button variant="ghost" disabled={action.busy} onClick={() => void action.run(() => refresh())}>
                     刷新设备
                   </Button>
+                </section>
+              )}
+              {login && (
+                <section className="sync-section">
+                  <h2 className="section-title">设备登录</h2>
+                  <p className="description">设备加入后的登录不会自行过期，只在设备退出、被撤销或在此移除时结束。</p>
+                  <ul className="sync-list">
+                    {sessions.map((session) => (
+                      <li className="sync-row" key={session.id}>
+                        <div className="sync-row-name">
+                          <span className="sync-session-name">
+                            {session.device ? deviceName(session.device) : session.name}
+                          </span>
+                          <span className="sync-session-expiry">
+                            登录于 {dateTime(session.created_at)}，
+                            {session.expires_at === null ? '不会自行过期' : `${dateTime(session.expires_at)} 过期`}
+                          </span>
+                        </div>
+                        <Button variant="ghost" disabled={action.busy} onClick={() => removeSession(session)}>
+                          移除
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                  {!sessions.length && <p className="empty-state">没有设备登录。</p>}
                 </section>
               )}
               {login && (

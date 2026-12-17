@@ -32,9 +32,14 @@ pub struct Session {
     pub name: String,
     pub browser: bool,
     pub created_at: i64,
+    /// `NEVER` for a device login: it ends only when removed.
     pub expires_at: i64,
     pub refresh_hash: String,
+    /// Refresh tokens rotated away, oldest first, so a replay is recognized.
     pub used_refresh: Vec<String>,
+    /// When `refresh_hash` was last issued by a rotation.
+    #[serde(default)]
+    pub rotated_at: i64,
     /// The roster device this session belongs to; browser sessions have none.
     #[serde(default)]
     pub device: Option<String>,
